@@ -1,0 +1,85 @@
+name: FarmVoice guide videos
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/farmvoice-guides.yml']
+  workflow_dispatch:
+    inputs:
+      platform:
+        type: choice
+        options: [facebook, youtube]
+        required: true
+      check_only:
+        type: boolean
+        default: true
+  schedule:
+    - cron: '0 13,14 * * *'
+    - cron: '0 21,22 * * *'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main' && github.repository == 'natureswaysoil/video'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [facebook, youtube]
+    concurrency:
+      group: farmvoice-guide-${{ matrix.platform }}
+      cancel-in-progress: false
+    env:
+      FARMVOICE_PLATFORM: ${{ matrix.platform }}
+      GOOGLE_CLOUD_PROJECT: natureswaysoil-video
+    steps:
+      - name: Select the Eastern posting window
+        id: window
+        env:
+          CRON: ${{ github.event.schedule }}
+          MANUAL_PLATFORM: ${{ inputs.platform }}
+          CHECK_ONLY: ${{ inputs.check_only }}
+        run: |
+          hour=$(TZ=America/New_York date +%H)
+          target=09
+          cron='0 13,14 * * *'
+          if [[ "$FARMVOICE_PLATFORM" == youtube ]]; then target=17; cron='0 21,22 * * *'; fi
+          check=false
+          case "$GITHUB_EVENT_NAME" in
+            schedule) [[ "$CRON" == "$cron" && "$hour" == "$target" ]] || exit 0 ;;
+            workflow_dispatch) [[ "$MANUAL_PLATFORM" == "$FARMVOICE_PLATFORM" ]] || exit 0; check=$CHECK_ONLY ;;
+            push) if (( 10#$hour < 10#$target )); then check=true; fi ;;
+          esac
+          echo "selected=true" >> "$GITHUB_OUTPUT"
+          echo "FARMVOICE_CHECK_ONLY=$check" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        if: steps.window.outputs.selected == 'true'
+        with:
+          lfs: false
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.window.outputs.selected == 'true'
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+        if: steps.window.outputs.selected == 'true'
+      - name: Authenticate with the video project
+        if: steps.window.outputs.selected == 'true'
+        uses: google-github-actions/auth@v2
+        with:
+          project_id: natureswaysoil-video
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+          credentials_json: ${{ !secrets.GCP_WORKLOAD_IDENTITY_PROVIDER && (secrets.GOOGLE_CREDENTIALS || secrets.GOOGLE_SERVICE_ACCOUNT_JSON) || '' }}
+      - name: Publish verified guide
+        if: steps.window.outputs.selected == 'true'
+        env:
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID || secrets.YT_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET || secrets.YT_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN || secrets.YT_REFRESH_TOKEN }}
+          FACEBOOK_PAGE_ID: ${{ secrets.FACEBOOK_PAGE_ID || secrets.FB_PAGE_ID }}
+          FACEBOOK_PAGE_ACCESS_TOKEN: ${{ secrets.FACEBOOK_PAGE_ACCESS_TOKEN || secrets.FB_PAGE_ACCESS_TOKEN || secrets.FACEBOOK_ACCESS_TOKEN }}
+        run: npx --no-install ts-node scripts/post-farmvoice-guide.ts

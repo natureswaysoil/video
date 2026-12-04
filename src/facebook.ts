@@ -13,7 +13,8 @@ export async function postToFacebook(
   videoUrl: string,
   caption: string,
   pageAccessToken: string,
-  pageId: string
+  pageId: string,
+  maxRetries = 3
 ): Promise<string> {
   const startTime = Date.now()
 
@@ -52,7 +53,7 @@ export async function postToFacebook(
           return String(res.data?.id || '')
         },
         {
-          maxRetries: 3,
+          maxRetries,
           onRetry: (error, attempt) => {
             logger.warn('Retrying Facebook post', 'Facebook', {
               attempt,
