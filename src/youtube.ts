@@ -17,7 +17,9 @@ export async function postToYouTube(
   clientId: string,
   clientSecret: string,
   refreshToken: string,
-  privacyStatus: 'public' | 'unlisted' | 'private' = 'unlisted'
+  privacyStatus: 'public' | 'unlisted' | 'private' = 'unlisted',
+  maxRetries = 3,
+  videoTitle?: string
 ): Promise<string> {
   const startTime = Date.now()
 
@@ -80,7 +82,7 @@ export async function postToYouTube(
             )
           }
 
-          const title = caption?.slice(0, 95) || 'Video'
+          const title = (videoTitle || caption)?.slice(0, 95) || 'Video'
           const description = caption || ''
 
           logger.debug('Uploading video to YouTube', 'YouTube', { title })
@@ -111,7 +113,7 @@ export async function postToYouTube(
           return uploadedVideoId
         },
         {
-          maxRetries: 3,
+          maxRetries,
           onRetry: (error, attempt) => {
             logger.warn('Retrying YouTube upload', 'YouTube', {
               attempt,
