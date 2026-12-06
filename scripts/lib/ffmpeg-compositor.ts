@@ -49,6 +49,10 @@ const SCALE_FLAGS = 'flags=lanczos+accurate_rnd+full_chroma_int'
 // shifts greens and skin tones.
 const TO_BT709_YUV420 = 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p'
 const COLOR_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']
+// Write the same BT.709 / limited-range flags straight into the H.264 stream.
+// Encoder-side tags alone are dropped by some FFmpeg releases (seen with
+// FFmpeg 8 on Ubuntu 26.04), and this also survives the -c:v copy audio mux.
+const H264_BT709_BSF = ['-bsf:v', 'h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0']
 
 function envNumber(name: string, fallback: number, min: number, max: number) {
   const value = Number(process.env[name])
@@ -71,7 +75,7 @@ const FINAL_ENCODE = [
   '-c:v', 'libx264', '-preset', FINAL_PRESET, '-crf', String(FINAL_CRF),
   '-profile:v', 'high', '-level:v', '4.2', '-maxrate', '12M', '-bufsize', '24M',
   '-g', String(FPS * 2), '-keyint_min', String(FPS), '-pix_fmt', 'yuv420p', '-r', String(FPS),
-  ...COLOR_TAGS, '-movflags', '+faststart'
+  ...COLOR_TAGS, ...H264_BT709_BSF, '-movflags', '+faststart'
 ]
 
 function probeVideoSize(file: string): { width: number, height: number } {
@@ -441,7 +445,7 @@ export async function composeVerticalAd(input: any) {
       audioInputs.push('-stream_loop', '-1', '-i', musicFile)
       filter = `[1:a]${prep('')},${master}[a]`
     }
-    run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], ...audioInputs, '-filter_complex', filter, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', out])
+    run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], ...audioInputs, '-filter_complex', filter, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', ...H264_BT709_BSF, '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', out])
     working = out
   }
 
