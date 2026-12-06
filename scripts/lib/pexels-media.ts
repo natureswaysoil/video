@@ -171,7 +171,8 @@ function normalizeDownloadedVideo(file: string) {
     '-y', '-hide_banner', '-loglevel', 'error',
     '-fflags', '+genpts', '-err_detect', 'ignore_err', '-i', file,
     '-map', '0:v:0', '-an', '-vf', 'fps=30,setsar=1,format=yuv420p',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-movflags', '+faststart', normalized
+    // Near-lossless: this is an intermediate that is re-encoded twice more.
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-movflags', '+faststart', normalized
   ], { encoding: 'utf8' })
   if (result.status !== 0 || !validateDecodedMedia(normalized, 'video')) {
     try { if (fs.existsSync(normalized)) fs.unlinkSync(normalized) } catch {}
@@ -180,6 +181,24 @@ function normalizeDownloadedVideo(file: string) {
   try { fs.unlinkSync(file) } catch {}
   try { fs.renameSync(normalized, file) } catch { return normalized }
   return file
+}
+
+// How much a file must be enlarged to cover a 1080x1920 frame (<=1 means no upscaling).
+export function verticalFillScale(file: any) {
+  const width = Number(file?.width || 0)
+  const height = Number(file?.height || 0)
+  if (!width || !height) return 99
+  return Math.max(1080 / width, 1920 / height)
+}
+
+// Choose the smallest rendition that still covers 1080x1920 without upscaling.
+// The previous rule picked the file closest to 1080px wide, which for landscape
+// clips meant 1080x608 footage being blown up ~3x into the vertical frame.
+export function pickFileForVerticalFrame(files: any[]) {
+  if (!files.length) return null
+  const covering = files.filter((f: any) => verticalFillScale(f) <= 1)
+  if (covering.length) return [...covering].sort((a: any, b: any) => verticalFillScale(b) - verticalFillScale(a))[0]
+  return [...files].sort((a: any, b: any) => verticalFillScale(a) - verticalFillScale(b))[0]
 }
 
 async function findPexelsVideoCandidates(query: string) {
@@ -202,16 +221,22 @@ async function findPexelsVideoCandidates(query: string) {
       console.log('Pexels video search', { query: attempt.query, orientation: attempt.orientation, count: videos.length })
       const ranked = videos
         .map((video: any) => {
-          const files = [...(video.video_files || [])]
-          const portrait = files
-            .filter((f: any) => Number(f.height || 0) >= Number(f.width || 0))
-            .sort((a: any, b: any) => Math.abs(1080 - Number(a.width || 0)) - Math.abs(1080 - Number(b.width || 0)))[0]
-          const any = [...files].sort((a: any, b: any) => Math.abs(1080 - Number(a.width || 0)) - Math.abs(1080 - Number(b.width || 0)))[0]
-          const best = portrait || any
-          return { id: video.id, url: best?.link || '', width: best?.width || 0, height: best?.height || 0, isPortrait: !!portrait, query: attempt.query }
+          const files = [...(video.video_files || [])].filter((f: any) => f?.link && Number(f.width || 0) > 0 && Number(f.height || 0) > 0)
+          const portraitFiles = files.filter((f: any) => Number(f.height || 0) >= Number(f.width || 0))
+          const best = pickFileForVerticalFrame(portraitFiles.length ? portraitFiles : files)
+          return {
+            id: video.id,
+            url: best?.link || '',
+            width: best?.width || 0,
+            height: best?.height || 0,
+            isPortrait: portraitFiles.length > 0,
+            upscale: best ? verticalFillScale(best) : 99,
+            query: attempt.query
+          }
         })
         .filter((item: any) => item.url)
-        .sort((a: any, b: any) => (Number(b.isPortrait) - Number(a.isPortrait)) || (Math.abs(1080 - a.width) - Math.abs(1080 - b.width)))
+        // Portrait first, then whichever needs the least enlargement to fill 1080x1920.
+        .sort((a: any, b: any) => (Number(b.isPortrait) - Number(a.isPortrait)) || (Math.max(1, a.upscale) - Math.max(1, b.upscale)))
       for (const item of ranked) {
         if (seen.has(item.url)) continue
         seen.add(item.url)
@@ -250,7 +275,11 @@ async function findPexelsPhotoCandidates(query: string) {
       const photos = Array.isArray(response.data?.photos) ? response.data.photos : []
       console.log('Pexels photo search', { query: attempt.query, orientation: attempt.orientation, count: photos.length })
       for (const photo of photos) {
-        const url = photo?.src?.large2x || photo?.src?.original || photo?.src?.large || ''
+        // large2x is only ~1300px tall, so it had to be enlarged ~1.5x (and more
+        // during Ken Burns zooms). Ask Pexels' resizer for a 2880px-tall JPEG instead.
+        const original = String(photo?.src?.original || '')
+        const sized = original ? `${original}${original.includes('?') ? '&' : '?'}auto=compress&cs=tinysrgb&h=2880` : ''
+        const url = sized || photo?.src?.large2x || photo?.src?.large || ''
         if (!url || seen.has(url)) continue
         seen.add(url)
         all.push({ id: photo.id, url, query: attempt.query })

@@ -23,7 +23,9 @@ async function main() {
     const audio = path.join(dir, 'voice.wav')
     ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=30', '-t', '2', '-c:v', 'libx264', '-threads', '2', footage])
     ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=300x500', '-frames:v', '1', '-threads', '1', product])
-    ffmpeg(['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '15', '-af', 'volume=3', audio])
+    // Speech-like stand-in: bursts of band-limited noise have a crest factor close
+    // to narration, unlike a steady sine whose peaks sit only 3 dB above its loudness.
+    ffmpeg(['-f', 'lavfi', '-i', 'anoisesrc=color=pink:sample_rate=48000:amplitude=0.6', '-t', '15', '-af', "highpass=f=120,lowpass=f=4000,volume='if(lt(mod(t,1.3),0.9),1,0.05)':eval=frame", audio])
     const started = Date.now()
     const file = await composeVerticalAd({
       scenes: [
@@ -45,6 +47,18 @@ async function main() {
     assert.strictEqual(quality.width, 1080)
     assert.strictEqual(quality.height, 1920)
     assert(Date.now() - started < 180000, '15-second video took more than three minutes')
+
+    // Mastered to the short-form loudness target (-14 LUFS by default).
+    const loud = spawnSync('ffmpeg', ['-hide_banner', '-nostats', '-i', file, '-af', 'ebur128', '-f', 'null', '-'], { encoding: 'utf8' })
+    const lufs = Number(String(loud.stderr).match(/Summary:[\s\S]*?I:\s*(-?[\d.]+) LUFS/)?.[1])
+    assert(Math.abs(lufs - -14) <= 1.5, `Integrated loudness ${lufs} LUFS is not near -14`)
+
+    // Tagged BT.709 so players don't guess the colour matrix.
+    const tags = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=color_space,color_primaries,color_transfer,profile', '-of', 'json', file], { encoding: 'utf8' })
+    const stream = JSON.parse(tags.stdout || '{}').streams?.[0] || {}
+    assert.strictEqual(stream.color_space, 'bt709')
+    assert.strictEqual(stream.color_primaries, 'bt709')
+    assert.strictEqual(stream.profile, 'High')
     console.log('Compositor regression passed', { elapsedMs: Date.now() - started, quality })
   } finally {
     process.chdir(originalCwd)

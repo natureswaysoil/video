@@ -14,6 +14,8 @@ on:
       - scripts/test-tiktok-publish-status.ts
       - scripts/post-scheduled.ts
       - scripts/test-compositor-regression.ts
+      - scripts/lib/pexels-media.ts
+      - scripts/test-pexels-selection.ts
       - .github/workflows/video-render-check.yml
   push:
     branches: [main]
@@ -50,6 +52,7 @@ jobs:
       - run: npx ts-node scripts/test-publishing-summary.ts
       - run: npx ts-node scripts/test-tiktok-publish-status.ts
       - run: npm run test:compositor
+      - run: npm run test:pexels-selection
 
   windows-process:
     runs-on: windows-latest
