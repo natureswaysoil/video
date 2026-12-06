@@ -394,7 +394,8 @@ async function uploadVideoForSocial(videoFileOrUrl: string): Promise<string> {
 function createThumbnail(videoFile: string, product: Product): string {
   ensureDir(OUTPUT_DIR)
   const output = path.resolve(OUTPUT_DIR, `${safeFileName(`${product.name}-thumbnail`, 'jpg')}`)
-  execSync(`ffmpeg -y -loglevel error -i "${videoFile}" -ss 00:00:02 -vframes 1 "${output}"`, { stdio: 'inherit' })
+  // -q:v 2 = high-quality JPEG (FFmpeg's default is visibly soft and blocky).
+  execSync(`ffmpeg -y -loglevel error -ss 00:00:02 -i "${videoFile}" -frames:v 1 -q:v 2 "${output}"`, { stdio: 'inherit' })
   return output
 }
 

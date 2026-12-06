@@ -27,11 +27,18 @@ export async function generateVoiceover(product: any, scenePlan: any, profile: a
       const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
       const model = process.env.TTS_MODEL || 'gpt-4o-mini-tts'
       const voice = process.env.TTS_VOICE || 'alloy'
+      // gpt-4o-mini-tts accepts delivery instructions; without them it reads
+      // ad copy in a flat, uniform tone. Older tts-1 models ignore the field.
+      const instructions = process.env.TTS_INSTRUCTIONS ||
+        'Speak like a friendly, knowledgeable garden-center expert recording a short social video ad. ' +
+        'Warm, upbeat and confident, natural conversational pace, clear enunciation, a brief pause between sentences, ' +
+        'and a little extra energy on the opening hook and the closing call to action.'
       const response = await client.audio.speech.create({
         model,
         voice: voice as any,
         input: script,
-        format: 'mp3'
+        response_format: 'mp3',
+        ...(/gpt-4o/.test(model) ? { instructions } : {})
       } as any)
       buffer = Buffer.from(await response.arrayBuffer())
       if (!buffer.length) throw new Error('TTS produced no output')

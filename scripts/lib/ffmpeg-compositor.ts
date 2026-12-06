@@ -31,6 +31,69 @@ function isImage(file: string) {
   return /\.(png|jpe?g|webp)$/i.test(file)
 }
 
+// ---------------------------------------------------------------------------
+// Render quality settings
+//
+// Every scene is rendered once to an intermediate clip and then re-encoded with
+// the overlays, and every platform re-encodes the upload again. Intermediates
+// therefore use a near-lossless CRF so only the final encode costs quality.
+// ---------------------------------------------------------------------------
+const OUT_W = 1080
+const OUT_H = 1920
+const FPS = 30
+// Lanczos with accurate rounding gives visibly sharper downscales/upscales than
+// FFmpeg's default bicubic, especially on foliage, soil texture and label text.
+const SCALE_FLAGS = 'flags=lanczos+accurate_rnd+full_chroma_int'
+// Convert to TV-range BT.709 explicitly. Without this, photo/JPEG scenes are
+// converted with the BT.601 matrix but played back as HD (BT.709), which
+// shifts greens and skin tones.
+const TO_BT709_YUV420 = 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p'
+const COLOR_TAGS = ['-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-color_range', 'tv']
+
+function envNumber(name: string, fallback: number, min: number, max: number) {
+  const value = Number(process.env[name])
+  return Number.isFinite(value) && value >= min && value <= max ? value : fallback
+}
+
+const INTERMEDIATE_CRF = envNumber('VIDEO_INTERMEDIATE_CRF', 12, 0, 30)
+const FINAL_CRF = envNumber('VIDEO_CRF', 18, 10, 30)
+const FINAL_PRESET = /^(ultrafast|superfast|veryfast|faster|fast|medium|slow|slower)$/.test(String(process.env.VIDEO_PRESET || ''))
+  ? String(process.env.VIDEO_PRESET)
+  : 'medium'
+const AUDIO_LUFS = envNumber('AUDIO_TARGET_LUFS', -14, -24, -9)
+const MUSIC_VOLUME = envNumber('MUSIC_VOLUME', 0.22, 0, 1)
+
+const INTERMEDIATE_ENCODE = ['-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', String(INTERMEDIATE_CRF), '-pix_fmt', 'yuv420p', '-r', String(FPS), ...COLOR_TAGS]
+
+// High profile, 2-second GOP and a bounded bitrate keep uploads inside every
+// platform's recommended envelope while giving their transcoders a clean source.
+const FINAL_ENCODE = [
+  '-c:v', 'libx264', '-preset', FINAL_PRESET, '-crf', String(FINAL_CRF),
+  '-profile:v', 'high', '-level:v', '4.2', '-maxrate', '12M', '-bufsize', '24M',
+  '-g', String(FPS * 2), '-keyint_min', String(FPS), '-pix_fmt', 'yuv420p', '-r', String(FPS),
+  ...COLOR_TAGS, '-movflags', '+faststart'
+]
+
+function probeVideoSize(file: string): { width: number, height: number } {
+  const probe = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', file], { encoding: 'utf8', timeout: 30000 })
+  try {
+    const stream = JSON.parse(probe.stdout || '{}').streams?.[0] || {}
+    return { width: Number(stream.width || 0), height: Number(stream.height || 0) }
+  } catch {
+    return { width: 0, height: 0 }
+  }
+}
+
+// Footage that has to be enlarged to fill 1080x1920 gets a light sharpen to
+// offset the softening; footage that is already large enough is left alone.
+function upscaleSharpen(width: number, height: number) {
+  if (!width || !height) return ''
+  const factor = Math.max(OUT_W / width, OUT_H / height)
+  if (factor <= 1.15) return ''
+  const amount = factor > 2 ? 0.8 : 0.5
+  return `unsharp=5:5:${amount}:5:5:0,`
+}
+
 function probeDuration(file: string): number {
   try {
     const out = execSync(`ffprobe -v error -show_entries format=duration -of csv=p=0 "${file}"`, { timeout: 30000 }).toString().trim()
@@ -131,17 +194,25 @@ function makeSceneClip(file: string, index: number, seconds: number, kind: strin
   const resolvedKind = kind || (isImage(file) ? 'photo' : 'video')
   validateSceneSource(file, resolvedKind)
 
+  // zoompan snaps its crop window to whole input pixels, which makes Ken Burns
+  // moves visibly shake at output resolution. Working on a 2x canvas halves
+  // that step so moves render smoothly, and zoompan then downsamples to 1080p.
+  const ZW = OUT_W * 2
+  const ZH = OUT_H * 2
+
   if (resolvedKind === 'product') {
     run([
       ...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'],
       '-i', file,
       '-filter_complex',
-        `[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=40:2[bg];` +
-        `[0:v]scale=-1:1500:force_original_aspect_ratio=decrease[fg];` +
+        // Blur a small copy and enlarge it: same look as a full-size boxblur at a fraction of the cost.
+        `[0:v]scale=270:480:force_original_aspect_ratio=increase,crop=270:480,boxblur=10:2,scale=${ZW}:${ZH}:flags=bicubic,eq=brightness=-0.05:saturation=0.9[bg];` +
+        // Fit the product inside a 950x1500 (output-space) box so wide images never spill off-frame.
+        `[0:v]scale=1900:3000:force_original_aspect_ratio=decrease:${SCALE_FLAGS}[fg];` +
         `[bg][fg]overlay=(W-w)/2:(H-h)/2,` +
-        `zoompan=z='min(zoom+0.0012,1.08)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=1080x1920:fps=30,` +
-        `format=yuv420p`,
-      ...['-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '30'],
+        `zoompan=z='1+0.06*on/${frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=${frames}:s=${OUT_W}x${OUT_H}:fps=${FPS},` +
+        TO_BT709_YUV420,
+      ...INTERMEDIATE_ENCODE,
       '-frames:v', String(frames),
       clip
     ])
@@ -149,29 +220,32 @@ function makeSceneClip(file: string, index: number, seconds: number, kind: strin
   }
 
   if (resolvedKind === 'photo') {
+    // Continuous linear moves for the whole scene (the old zoom stopped dead part-way through).
     const move = index % 3 === 0
-      ? "zoompan=z='min(zoom+0.0018,1.16)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'"
+      ? `zoompan=z='1+0.14*on/${frames}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)'`
       : index % 3 === 1
         ? `zoompan=z='1.12':x='(iw-iw/zoom)*on/${frames}':y='ih/2-(ih/zoom/2)'`
         : `zoompan=z='1.12':x='(iw-iw/zoom)*(1-on/${frames})':y='ih/2-(ih/zoom/2)'`
+    const { width, height } = probeVideoSize(file)
     run([
       ...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'],
       '-i', file,
-      '-vf', `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,${move}:d=${frames}:s=1080x1920:fps=30,format=yuv420p`,
-      ...['-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '30'],
+      '-vf', `scale=${ZW}:${ZH}:force_original_aspect_ratio=increase:${SCALE_FLAGS},crop=${ZW}:${ZH},${move}:d=${frames}:s=${OUT_W}x${OUT_H}:fps=${FPS},${upscaleSharpen(width, height)}${TO_BT709_YUV420}`,
+      ...INTERMEDIATE_ENCODE,
       '-frames:v', String(frames),
       clip
     ])
     return clip
   }
 
+  const { width, height } = probeVideoSize(file)
   run([
     ...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'],
     '-fflags', '+genpts', '-err_detect', 'ignore_err',
     '-stream_loop', '-1', '-t', String(duration),
     '-i', file,
-    '-vf', 'fps=30,scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,format=yuv420p',
-    ...['-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-r', '30', '-movflags', '+faststart'],
+    '-vf', `fps=${FPS},scale=${OUT_W}:${OUT_H}:force_original_aspect_ratio=increase:${SCALE_FLAGS},crop=${OUT_W}:${OUT_H},setsar=1,${upscaleSharpen(width, height)}${TO_BT709_YUV420}`,
+    ...INTERMEDIATE_ENCODE,
     clip
   ])
   return clip
@@ -287,7 +361,7 @@ export async function composeVerticalAd(input: any) {
 
   if (input.productImage && fs.existsSync(input.productImage)) {
     inputs.push('-loop', '1', '-framerate', '30', '-t', scenesTotal.toFixed(3), '-i', input.productImage)
-    chains.push(`[${nextInput}:v]scale=360:-1[prod]`)
+    chains.push(`[${nextInput}:v]scale=360:-1:${SCALE_FLAGS}:out_color_matrix=bt709,format=yuva420p[prod]`)
     chains.push(`[${vlabel}][prod]overlay=42:H-h-78:shortest=1:eof_action=endall:enable='between(t,1,999)'[vwm]`)
     vlabel = 'vwm'
     nextInput++
@@ -328,7 +402,8 @@ export async function composeVerticalAd(input: any) {
   }
 
   const composed = path.resolve(outputDir, `composed-${Date.now()}.mp4`)
-  const QUALITY = ['-t', scenesTotal.toFixed(3), '-an', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '19', '-pix_fmt', 'yuv420p', '-r', '30', '-movflags', '+faststart']
+  const QUALITY = ['-t', scenesTotal.toFixed(3), '-an', ...FINAL_ENCODE]
+  console.log('Final encode settings', { crf: FINAL_CRF, preset: FINAL_PRESET, intermediateCrf: INTERMEDIATE_CRF, audioLufs: AUDIO_LUFS })
   if (chains.length) {
     run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], ...inputs, '-filter_complex', chains.join(';'), '-map', `[${vlabel}]`, ...QUALITY, composed])
   } else {
@@ -342,13 +417,31 @@ export async function composeVerticalAd(input: any) {
   if (voiceoverFile || musicFile) {
     const out = path.resolve(outputDir, `final-${Date.now()}.mp4`)
     const t = vDur.toFixed(2)
+    // Short-form platforms play back around -14 LUFS. The old mix used amix's
+    // default normalisation, which halved the narration whenever music was
+    // present, so videos landed ~8 dB quieter than other Reels/Shorts.
+    // Master the whole mix to the target loudness and fade the last 0.4 s so
+    // the clip never ends on a click.
+    const fadeStart = Math.max(0, vDur - 0.4).toFixed(2)
+    const master = `loudnorm=I=${AUDIO_LUFS}:TP=-1.5:LRA=11,aresample=48000,afade=t=out:st=${fadeStart}:d=0.4`
+    const prep = (label: string) => `aresample=48000,aformat=channel_layouts=stereo,apad,atrim=0:${t},asetpts=N/SR/TB${label ? `[${label}]` : ''}`
+    let filter = ''
+    const audioInputs: string[] = ['-i', working]
     if (voiceoverFile && musicFile) {
-      run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], '-i', working, '-i', voiceoverFile, '-stream_loop', '-1', '-i', musicFile, '-filter_complex', `[1:a]apad,atrim=0:${t},asetpts=N/SR/TB[vo];[2:a]volume=0.16,atrim=0:${t},asetpts=N/SR/TB[mu];[vo][mu]amix=inputs=2:duration=first:dropout_transition=0[a]`, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', out])
+      audioInputs.push('-i', voiceoverFile, '-stream_loop', '-1', '-i', musicFile)
+      // Music ducks under the narration (sidechain) and swells back in the gaps.
+      filter = `[1:a]${prep('')},asplit=2[vo][vokey];` +
+        `[2:a]volume=${MUSIC_VOLUME},${prep('mu')};` +
+        `[mu][vokey]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck];` +
+        `[vo][duck]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,${master}[a]`
     } else if (voiceoverFile) {
-      run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], '-i', working, '-i', voiceoverFile, '-filter_complex', `[1:a]apad,atrim=0:${t},asetpts=N/SR/TB[a]`, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', out])
+      audioInputs.push('-i', voiceoverFile)
+      filter = `[1:a]${prep('')},${master}[a]`
     } else {
-      run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], '-i', working, '-stream_loop', '-1', '-i', musicFile, '-filter_complex', `[1:a]volume=0.22,atrim=0:${t},asetpts=N/SR/TB[a]`, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', out])
+      audioInputs.push('-stream_loop', '-1', '-i', musicFile)
+      filter = `[1:a]${prep('')},${master}[a]`
     }
+    run([...['-y', '-nostdin', '-loglevel', 'error', '-filter_threads', '2', '-filter_complex_threads', '2'], ...audioInputs, '-filter_complex', filter, '-map', '0:v', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', out])
     working = out
   }
 
