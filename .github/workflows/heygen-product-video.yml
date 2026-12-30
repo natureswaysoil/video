@@ -1,0 +1,96 @@
+name: HeyGen Product Video
+
+# Dedicated HeyGen path for realistic product videos.
+# Uses scripts/one-good-video.ts (HeyGen + Pexels b-roll + product images).
+# Trigger manually when D-ID is unavailable or when you want the HeyGen style.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run only (log payload, do not call HeyGen)'
+        required: false
+        type: boolean
+        default: false
+      csv_url:
+        description: 'Optional CSV URL override (defaults to live product sheet)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  heygen-video:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+
+    env:
+      USE_SECRET_MANAGER: 'true'
+      DEFAULT_GOOGLE_CLOUD_PROJECT: natureswaysoil-video
+      GOOGLE_CLOUD_PROJECT: natureswaysoil-video
+      DRY_RUN: ${{ inputs.dry_run }}
+      CSV_URL: ${{ inputs.csv_url }}
+      HEYGEN_POLL_TIMEOUT_MS: '1200000'
+      HEYGEN_POLL_INTERVAL_MS: '15000'
+
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+      GCP_SERVICE_ACCOUNT: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+      GOOGLE_CREDENTIALS: ${{ secrets.GOOGLE_CREDENTIALS }}
+      GOOGLE_SERVICE_ACCOUNT_JSON: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_JSON }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud OIDC
+        if: env.GCP_WORKLOAD_IDENTITY_PROVIDER != '' && env.GCP_SERVICE_ACCOUNT != ''
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+          project_id: ${{ env.DEFAULT_GOOGLE_CLOUD_PROJECT }}
+          create_credentials_file: true
+          export_environment_variables: true
+
+      - name: Prepare Google ADC credentials
+        if: env.GOOGLE_APPLICATION_CREDENTIALS == ''
+        run: |
+          set -euo pipefail
+          CREDS_JSON="${GOOGLE_CREDENTIALS:-}"
+          if [ -z "$CREDS_JSON" ]; then
+            CREDS_JSON="${GOOGLE_SERVICE_ACCOUNT_JSON:-}"
+          fi
+          if [ -z "$CREDS_JSON" ]; then
+            echo "::warning::No Google credentials configured. Secret Manager load may fail."
+            exit 0
+          fi
+          CREDS_PATH="$RUNNER_TEMP/gcp-service-account.json"
+          printf '%s' "$CREDS_JSON" > "$CREDS_PATH"
+          chmod 600 "$CREDS_PATH"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$CREDS_PATH" >> "$GITHUB_ENV"
+          echo "GOOGLE_CLOUD_PROJECT=$DEFAULT_GOOGLE_CLOUD_PROJECT" >> "$GITHUB_ENV"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Load secrets into environment
+        run: |
+          # one-good-video.ts loads its own secrets via loadSecretsToEnv
+          echo "Secrets will be loaded by the script from Secret Manager or environment."
+
+      - name: Generate one HeyGen product video
+        run: npm run one:video
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "### HeyGen product video run" >> "$GITHUB_STEP_SUMMARY"
+          echo "Dry run: ${{ inputs.dry_run }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Check the job logs for the final video URL." >> "$GITHUB_STEP_SUMMARY"
