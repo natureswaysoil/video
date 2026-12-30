@@ -15,12 +15,13 @@ const DEFAULTS = {
 }
 
 const CATEGORY_MAP: { pattern: RegExp; lengthSeconds?: number; reason: string; visualHint: string }[] = [
-  { pattern: /\b(dog|urine|pet|odor|yellow spot)\b/i, lengthSeconds: 30, reason: 'matched keyword: dog/pet lawn', visualHint: 'dog on lawn, yellow grass spot problem, homeowner using hose-end sprayer, even lawn application, healthy green turf, product bottle visible' },
-  { pattern: /\b(spray\s*pattern|indicator|coverage\s*indicator|applicator|lawn\s*spray)\b/i, lengthSeconds: 30, reason: 'matched keyword: spray/indicator', visualHint: 'lawn sprayer application, visible spray coverage on grass, hose-end sprayer, even distribution, product bottle on lawn, healthy green grass' },
-  { pattern: /\b(kelp|seaweed|algae)\b/i, lengthSeconds: 30, reason: 'matched keyword: kelp', visualHint: 'healthy green plants, liquid seaweed fertilizer, measuring cup, watering can, garden beds, close plant detail, natural sunlight' },
-  { pattern: /\b(bone ?meal|bonemeal|bone)\b/i, lengthSeconds: 32, reason: 'matched keyword: bone meal', visualHint: 'flowering plants, root-zone soil, liquid fertilizer application, garden bed, product bottle near plants, healthy blooms' },
-  { pattern: /\b(hay|pasture|forage)\b/i, lengthSeconds: 35, reason: 'matched keyword: hay/pasture', visualHint: 'green pasture field, healthy forage, tractor or sprayer application, farm fence line, close grass growth, product container' },
-  { pattern: /\b(humic|fulvic|humate|fulvate|biochar|compost|worm|casting|soil conditioner)\b/i, lengthSeconds: 30, reason: 'matched keyword: soil amendment', visualHint: 'dark rich soil, active root zone, hands holding healthy soil, raised beds, lawn and garden application, product bottle, healthy plants' },
+  { pattern: /\b(dog|urine|pet|odor|yellow spot)\b/i, lengthSeconds: 30, reason: 'matched keyword: dog/pet lawn', visualHint: 'close-up yellow dog urine spot on green lawn, homeowner spraying product on the spot, soil and root-zone close-up, healthier recovering grass, realistic outdoor sunlight, handheld natural movement' },
+  { pattern: /\b(spray\s*pattern|indicator|coverage\s*indicator|applicator|lawn\s*spray)\b/i, lengthSeconds: 30, reason: 'matched keyword: spray/indicator', visualHint: 'realistic lawn sprayer application, even coverage on grass, hose-end or pump sprayer, root-zone soil close-up, healthier green result, natural outdoor light' },
+  { pattern: /\b(kelp|seaweed|algae)\b/i, lengthSeconds: 30, reason: 'matched keyword: kelp', visualHint: 'plants under heat or transplant stress, liquid kelp applied as foliar spray or soil drench, close-up healthy leaves and roots, stronger recovering plants in sunlight, realistic outdoor footage' },
+  { pattern: /\b(bone ?meal|bonemeal|bone)\b/i, lengthSeconds: 32, reason: 'matched keyword: bone meal', visualHint: 'flowering tomato or flower plant needing support, liquid bone meal applied as root drench, close-up of blooms and roots, stronger healthier plants, natural garden sunlight' },
+  { pattern: /\b(hay|pasture|forage)\b/i, lengthSeconds: 35, reason: 'matched keyword: hay/pasture', visualHint: 'thin stressed pasture grass, product mixed and sprayed across field, soil biology and roots close-up, thicker healthier forage result, realistic farm outdoor lighting' },
+  { pattern: /\b(humic|fulvic|humate|fulvate|biochar|compost|worm|casting|soil conditioner)\b/i, lengthSeconds: 30, reason: 'matched keyword: soil amendment', visualHint: 'tired compacted garden soil, liquid product applied as soil drench, rich soil and root close-up, healthier plants in revitalized soil, warm natural outdoor light' },
+  { pattern: /\b(fruit|bloom|flower)\b/i, lengthSeconds: 30, reason: 'matched keyword: fruit/bloom', visualHint: 'tomato or flower plant with weak blooms, liquid product applied as root drench, close-up of flowers and developing fruit, healthier plants with better blooms, realistic outdoor sunlight' },
 ]
 
 function first(row: ProductRow, keys: string[]): string {
@@ -40,10 +41,10 @@ function buildVisualPrompt(row: ProductRow, title: string, details: string, visu
   if (existingPrompt) return cleanForPrompt(existingPrompt)
 
   return cleanForPrompt(
-    `Create a conversion-focused vertical product ad for Nature's Way Soil. Product: ${title}. Details: ${details}. ` +
-    `Visual direction: ${visualHint}. Open with the customer's problem or desired result, quickly show the product, then show realistic use and a healthy outcome. ` +
-    `Favor real lawn, garden, pasture, soil, roots, watering, and spraying footage. Keep the product visually prominent in at least one scene. ` +
-    `Use warm natural light and a clean trustworthy farm-and-garden look. Do not use blank color cards, green screens, fake product labels, storyboard text, or production notes as visuals.`
+    `Create a premium realistic vertical 9:16 product ad for Nature's Way Soil. Product: ${title}. Details: ${details}. ` +
+    `Visual direction: ${visualHint}. Use exactly 4 scenes with continuous natural motion: 1) problem close-up, 2) realistic application, 3) soil/root benefit close-up, 4) healthier outdoor result. ` +
+    `Realistic outdoor footage, shallow depth of field, handheld camera, warm sunlight, before-and-after contrast. Product bottle visible in at least one scene. ` +
+    `No talking head as the main visual, no green screen, no blank backgrounds, no large text overlays.`
   )
 }
 
@@ -53,7 +54,7 @@ export function mapProductToHeyGenPayload(row: ProductRow) {
 
   let lengthSeconds = DEFAULTS.lengthSeconds
   let reason = 'default'
-  let visualHint = 'organic lawn and garden product, customer problem, product bottle, real application, healthy plants, rich soil, natural outdoor setting'
+  let visualHint = 'organic lawn and garden product, customer problem, product bottle, real application, healthy plants, rich soil, natural outdoor setting, realistic handheld footage'
 
   for (const rule of CATEGORY_MAP) {
     if (rule.pattern.test(textFields)) {
